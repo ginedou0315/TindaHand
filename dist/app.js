@@ -30,6 +30,8 @@ let search = '';
 let filter = 'all';
 let period = 'today';
 let toastTimer;
+let undoSaleId;
+let pickerSearch = '';
 
 function read() {
   try { return JSON.parse(localStorage.getItem(storage)) || {products:[],moves:[]}; }
@@ -49,10 +51,51 @@ async function change(apply) {
   else commit();
 }
 
-function notify(message) {
-  $('#toast').textContent = message;
+function notify(message, saleId=null) {
+  $('#toast-message').textContent = message;
+  undoSaleId = saleId;
+  $('#undo').hidden = !saleId;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('#toast').textContent = ''; },3500);
+  toastTimer = setTimeout(() => {
+    $('#toast-message').textContent = '';
+    $('#undo').hidden = true;
+    undoSaleId = null;
+  },saleId ? 15000 : 3500);
+}
+
+function balances(moves) {
+  const accounts = new Map();
+  for (const move of moves) {
+    if (!move.customer || !['sale','payment'].includes(move.kind)) continue;
+    const key = move.customer.toLocaleLowerCase('en-PH');
+    const account = accounts.get(key) || {name:move.customer,balance:0};
+    account.balance += move.kind === 'sale' ? move.amount : -move.amount;
+    accounts.set(key,account);
+  }
+  return [...accounts.values()].filter(account => account.balance > 0);
+}
+
+function home() {
+  const shortcut = (kind, name, detail, symbol) => '<button class="shortcut" data-action="' + kind + '"><span>' + icon(symbol) + '</span><strong>' + name + '</strong><small>' + detail + '</small></button>';
+  const sold = state.moves.filter(move => move.kind === 'sale' && move.productId);
+  const ranks = new Map();
+  for (const sale of sold) ranks.set(sale.productId,(ranks.get(sale.productId) || 0) + sale.qty);
+  const favorites = state.products.filter(p=>p.qty && ranks.has(p.id)).sort((a,b)=>ranks.get(b.id)-ranks.get(a.id)).slice(0,4);
+  return '<section class="shortcuts" aria-label="Store shortcuts">' +
+    shortcut('pickSale','Benta','Record a sale','wallet') +
+    shortcut('pickStock','Dagdag paninda','Add new stock','box') +
+    shortcut('shopping','Bibilhin ulit','See what needs restocking','list') +
+    '</section>' + (favorites.length ? '<section class="panel"><div class="panel-head"><h2>Madalas mabenta</h2></div><div class="favorite-list">' + favorites.map(p=>'<button class="button outline" data-action="sale" data-id="' + p.id + '">' + esc(p.name) + ' · ' + peso(p.price) + '</button>').join('') + '</div></section>' : '');
+}
+
+function shopping() {
+  const low = state.products.filter(p=>p.qty <= p.low).sort((a,b)=>a.qty-b.qty);
+  return '<section class="panel"><div class="panel-head"><div><h2>Bibilhin ulit</h2><p>Low and sold-out products for your next supplier run.</p></div></div>' + (low.length ? '<ul class="plain-list">' + low.map(p=>'<li><div><strong>' + esc(p.name) + '</strong><p>' + p.qty + ' pcs left · Alert at ' + p.low + '</p></div><button class="button outline" data-action="stock" data-id="' + p.id + '">Dagdag</button></li>').join('') + '</ul>' : '<p class="empty">No products need restocking.</p>') + '</section>';
+}
+
+function utang() {
+  const accounts = balances(state.moves);
+  return '<section class="panel"><div class="panel-head"><div><h2>Utang</h2><p>See what customers owe and record partial payments.</p></div></div>' + (accounts.length ? '<ul class="plain-list">' + accounts.map(a=>'<li><div><strong>' + esc(a.name) + '</strong><p>' + peso(a.balance) + ' still owed</p></div><button class="button outline" data-action="payment" data-customer="' + esc(a.name) + '">Record payment</button></li>').join('') + '</ul>' : '<p class="empty">No unpaid balances.</p>') + '</section>';
 }
 
 function localDay(date) {
@@ -73,10 +116,13 @@ function totals(moves) {
     if (move.kind === 'sale') {
       sum.sales += move.amount;
       sum.cogs += move.cost;
+      if (move.costPending) sum.pending += 1;
+      if (!move.customer) sum.cash += move.amount;
     } else if (move.kind === 'stock') sum.purchases += move.amount;
     else if (move.kind === 'expense') sum.expenses += move.amount;
+    else if (move.kind === 'payment') sum.cash += move.amount;
     return sum;
-  },{sales:0,cogs:0,purchases:0,expenses:0});
+  },{sales:0,cogs:0,purchases:0,expenses:0,pending:0,cash:0});
 }
 
 function stat(iconName, label, value) {
@@ -103,31 +149,33 @@ function renderProducts() {
   }
   list.innerHTML = '<div class="scroll"><table class="table inventory"><thead><tr><th>Product</th><th>On hand</th><th>Last unit cost</th><th>Selling price</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' + products.map(p => {
     const status = !p.qty ? 'out' : p.qty <= p.low ? 'low' : '';
-    return '<tr><td><div class="product"><span class="product-icon">' + icon('box') + '</span><div><strong>' + esc(p.name) + '</strong><small>' + esc(p.category) + (p.barcode ? ' · ' + esc(p.barcode) : '') + '</small></div></div></td><td data-label="On hand"><span class="badge ' + status + '">' + p.qty + ' ' + (status === 'low' ? '· Low' : status === 'out' ? '· Out' : 'pcs') + '</span></td><td data-label="Cost">' + showMoney(p.priceCost) + '</td><td data-label="Price">' + showMoney(p.price) + '</td><td class="actions"><button class="button outline" data-action="stock" data-id="' + p.id + '">Stock in</button><button class="button green" data-action="sale" data-id="' + p.id + '"' + (p.qty ? '' : ' disabled') + '>Sell</button><button class="icon-button" aria-label="Edit ' + esc(p.name) + '" data-action="edit" data-id="' + p.id + '">' + icon('edit') + '</button></td></tr>';
+    return '<tr><td><div class="product"><span class="product-icon">' + icon('box') + '</span><div><strong>' + esc(p.name) + '</strong><small>' + esc(p.category) + (p.barcode ? ' · ' + esc(p.barcode) : '') + '</small></div></div></td><td data-label="On hand"><span class="badge ' + status + '">' + p.qty + ' ' + (status === 'low' ? '· Low' : status === 'out' ? '· Out' : 'pcs') + '</span></td><td data-label="Cost">' + (p.costKnown === false ? '—' : showMoney(p.priceCost)) + '</td><td data-label="Price">' + showMoney(p.price) + '</td><td class="actions"><button class="button outline" data-action="stock" data-id="' + p.id + '">Stock in</button><button class="button green" data-action="sale" data-id="' + p.id + '"' + (p.qty ? '' : ' disabled') + '>Sell</button><button class="icon-button" aria-label="Edit ' + esc(p.name) + '" data-action="edit" data-id="' + p.id + '">' + icon('edit') + '</button><button class="button outline" data-action="adjust" data-id="' + p.id + '">Ayusin</button></td></tr>';
   }).join('') + '</tbody></table></div>';
 }
 
 function activity() {
-  const labels = {opening:'Opening stock',stock:'Stock in',sale:'Sale',expense:'Expense'};
-  const rows = state.moves.slice().reverse().map(move => '<tr><td>' + esc(new Date(move.at).toLocaleString('en-PH',{dateStyle:'medium',timeStyle:'short'})) + '</td><td>' + labels[move.kind] + '</td><td>' + esc(move.name) + '</td><td>' + (move.qty || '—') + '</td><td>' + showMoney(move.amount) + '</td></tr>').join('');
+  const labels = {opening:'Opening stock',stock:'Stock in',sale:'Sale',expense:'Expense',adjust:'Stock correction',payment:'Utang payment'};
+  const rows = state.moves.slice().reverse().map(move => '<tr><td>' + esc(new Date(move.at).toLocaleString('en-PH',{dateStyle:'medium',timeStyle:'short'})) + '</td><td>' + labels[move.kind] + '</td><td>' + esc(move.name + (move.customer && move.kind === 'sale' ? ' · Utang: ' + move.customer : '')) + '</td><td>' + (move.qty || '—') + '</td><td>' + showMoney(move.amount) + '</td></tr>').join('');
   return '<section class="panel"><div class="panel-head"><div><h2>Activity</h2><p>Stock purchases, sales, and expenses.</p></div><button class="button outline" data-action="expense">' + icon('plus') + ' Record expense</button></div>' + (rows ? '<div class="scroll"><table class="table"><thead><tr><th>Date</th><th>Type</th><th>Details</th><th>Qty</th><th>Amount</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<div class="empty"><h3>No activity yet</h3><p>New transactions will appear here.</p></div>') + '</section>';
 }
 
 function earnings() {
   const t = totals(entries(period));
-  const values = [['Sales revenue',t.sales],['Cost of goods sold',t.cogs],['Gross profit',t.sales-t.cogs],['Recorded expenses',t.expenses],['Profit after recorded expenses',t.sales-t.cogs-t.expenses],['Cash spent on restocks',t.purchases],['Current inventory value',state.products.reduce((sum,p)=>sum+p.value,0)]];
-  return '<section class="panel"><div class="panel-head"><div><h2>Earnings</h2><p>Profit uses the cost of stock sold. Inventory value is current.</p></div><div class="tools"><select id="period" class="range" aria-label="Reporting period"><option value="today">Today</option><option value="week">Last 7 days</option><option value="all">All time</option></select><button class="button outline" data-action="expense">' + icon('plus') + ' Record expense</button></div></div><div class="report-grid">' + values.map(([label,value])=>'<article class="report"><p>'+label+'</p><strong>'+peso(value)+'</strong></article>').join('') + '</div></section>';
+  const pending = t.pending ? 'Pending cost' : null;
+  const outstanding = balances(state.moves).reduce((sum,account)=>sum+account.balance,0);
+  const values = [['Sales revenue',peso(t.sales)],['Cash collected',peso(t.cash)],['Unpaid utang (current)',peso(outstanding)],['Cost of goods sold',pending || peso(t.cogs)],['Gross profit',pending || peso(t.sales-t.cogs)],['Recorded expenses',peso(t.expenses)],['Profit after recorded expenses',pending || peso(t.sales-t.cogs-t.expenses)],['Cash spent on restocks',peso(t.purchases)],['Current known inventory value',peso(state.products.reduce((sum,p)=>sum+p.value,0))]];
+  return '<section class="panel"><div class="panel-head"><div><h2>Earnings</h2><p>Profit uses the cost of stock sold. Inventory value is current.</p></div><div class="tools"><select id="period" class="range" aria-label="Reporting period"><option value="today">Today</option><option value="week">Last 7 days</option><option value="all">All time</option></select><a class="button outline" href="#activity">Activity</a><button class="button outline" data-action="expense">' + icon('plus') + ' Record expense</button></div></div><div class="report-grid">' + values.map(([label,value])=>'<article class="report"><p>'+label+'</p><strong>'+value+'</strong></article>').join('') + '</div></section>';
 }
 
 function render() {
-  const tab = ['activity','earnings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'inventory';
+  const tab = ['inventory','activity','earnings','shopping','utang'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
   for (const link of document.querySelectorAll('[data-tab]')) {
     if (link.dataset.tab === tab) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   }
   const today = totals(entries('today'));
   const low = state.products.filter(p => p.qty <= p.low).length;
-  $('#dashboard').innerHTML = '<div class="stats">' + stat('box','Products',state.products.length) + stat('alert','Low or out of stock',low) + stat('chart','Sales today',peso(today.sales)) + stat('wallet','Gross profit today',peso(today.sales-today.cogs)) + '</div>' + {inventory,activity,earnings}[tab]();
+  $('#dashboard').innerHTML = '<div class="stats">' + stat('box','Products',state.products.length) + stat('alert','Low or out of stock',low) + stat('chart','Sales today',peso(today.sales)) + stat('wallet','Gross profit today',(today.pending ? 'Pending cost' : peso(today.sales-today.cogs))) + '</div>' + {home,inventory,activity,earnings,shopping,utang}[tab]();
   renderProducts();
   if ($('#period')) $('#period').value = period;
 }
@@ -142,40 +190,79 @@ const cameraField = (kind,label,name,value='',required=false) => '<div class="fi
 function itemForm(product, barcode) {
   const options = categories.map(category => '<option' + (category === product?.category ? ' selected' : '') + '>' + category + '</option>').join('');
   return cameraField('name','Product name','name',product?.name,true) +
-    cameraField('barcode','Barcode (optional)','barcode',product?.barcode ?? barcode) +
+    '<div class="field-grid">' +
+    field('Selling price (₱)','price',amountAttrs + ' required',product ? decimal(product.price) : '') +
+    (product ? '' : field('Pieces on hand','qty',qtyAttrs,0)) + '</div>' +
+    '<details class="optional"' + (product ? ' open' : '') + '><summary>Cost, barcode, and pricing options</summary>' +
+    cameraField('barcode','Barcode','barcode',product?.barcode ?? barcode) +
     '<label class="field">Category<select name="category">' + options + '</select></label>' +
     '<div class="field-grid">' +
-    field('Unit cost (₱)','cost',amountAttrs + ' required' + (product ? ' readonly' : ''),product ? decimal(product.priceCost) : '') +
+    field('Unit cost (₱)','cost',amountAttrs + (product && product.costKnown !== false ? ' readonly' : ''),product && product.costKnown !== false ? decimal(product.priceCost) : '') +
     field('Target markup (%)','markup','type="number" inputmode="decimal" min="0" max="1000" step="0.1" required',product?.markup ?? 20) +
     field('Nearby shelf price (₱)','market',amountAttrs,product?.market == null ? '' : decimal(product.market)) +
-    field('Selling price (₱)','price',amountAttrs + ' required',product ? decimal(product.price) : '') +
-    (product ? '' : field('Starting quantity','qty',qtyAttrs,0)) +
     field('Low-stock alert at','low',qtyAttrs,product?.low ?? 5) +
-    '</div><div id="quote" class="quote"></div>';
+    '</div><div id="quote" class="quote"></div></details>';
 }
 
-function openEditor(kind, id=null, barcode='') {
+const sample = {name:'Kape (practice)',qty:10,price:1500};
+
+function saleForm(product, practice) {
+  return '<p class="help">' + esc(product.name) + ' · ' + product.qty + ' pcs · ' + peso(product.price) + ' each</p>' +
+    (practice ? '<p class="quote">Practice only. Sell two sachets and enter ₱50 as the amount received.</p>' : '') +
+    '<label class="field" for="sale-qty">Pieces</label><div class="quantity"><button type="button" class="button outline" data-step="-1" aria-label="One fewer piece">−</button><input id="sale-qty" name="qty" type="number" inputmode="numeric" min="1" max="' + product.qty + '" value="1" required><button type="button" class="button outline" data-step="1" aria-label="One more piece">+</button></div>' +
+    (practice ? '' : '<label class="field">Payment<select name="payment"><option value="cash">Bayad na</option><option value="credit">Utang</option></select></label>') +
+    '<div id="cash-field">' + field('Cash received (optional)','cash',amountAttrs) + '</div>' +
+    '<div id="customer-field" hidden>' + field('Customer’s name','customer','maxlength="100"') + '</div>' +
+    (practice ? '' : '<details class="optional"><summary>Change the price for this sale</summary>' + field('Price per piece (₱)','salePrice',amountAttrs) + '</details>') +
+    '<div id="quote" class="quote" aria-live="polite"></div>';
+}
+
+function renderPicker() {
+  const list = $('#picker-results');
+  if (!list) return;
+  const kind = editor.kind === 'pickSale' ? 'sale' : 'stock';
+  const query = pickerSearch.trim().toLowerCase();
+  const products = state.products.filter(p=>(kind === 'stock' || p.qty > 0) && (p.name.toLowerCase().includes(query) || p.barcode.includes(query)));
+  list.innerHTML = products.length ? products.map(p=>'<button type="button" class="button outline picker-product" data-action="' + kind + '" data-id="' + p.id + '"><span>' + esc(p.name) + '</span><span>' + (kind === 'sale' ? peso(p.price) : p.qty + ' pcs') + '</span></button>').join('') : '<p class="help">No matching products available.</p><button type="button" class="text-button" data-action="add">Add a product</button>';
+}
+
+function openEditor(kind, id=null, barcode='', customer='') {
   const product = state.products.find(p => p.id === id);
   if (id && !product) return;
-  editor = {kind,id};
+  editor = {kind,id,customer,price:product?.price};
+  pickerSearch = '';
   $('#error').textContent = '';
   $('#submit').disabled = false;
-  const titles = {add:'Add product',edit:'Edit product',stock:'Stock in',sale:'Record sale',scan:'Find by barcode',expense:'Record expense',restore:'Restore backup'};
+  const titles = {add:'Add product',edit:'Edit product',stock:'Stock in',sale:'Record sale',scan:'Find by barcode',expense:'Record expense',restore:'Restore backup',pickSale:'Benta',pickStock:'Dagdag paninda',practice:'Practice sale',adjust:'Ayusin ang bilang',payment:'Record utang payment'};
   $('#dialog-title').textContent = titles[kind];
-  $('#submit').textContent = {scan:'Find product',restore:'Replace records'}[kind] || 'Save';
+  $('#submit').textContent = {scan:'Find product',restore:'Replace records',sale:'Save sale',practice:'Finish practice'}[kind] || 'Save';
+  $('#submit').hidden = ['pickSale','pickStock'].includes(kind);
   let fields = '';
   if (kind === 'add' || kind === 'edit') fields = itemForm(product,barcode);
   if (kind === 'scan') fields = cameraField('barcode','Barcode','barcode','',true) + '<p class="help">Photograph the printed bars, or type the numbers underneath.</p><div id="scan-result"></div>';
-  if (kind === 'stock' || kind === 'sale') {
+  if (kind === 'pickSale' || kind === 'pickStock') fields = '<div class="inline"><input id="picker-search" type="search" aria-label="Find a product" placeholder="Search product name"><button type="button" class="button outline" data-action="scan">' + icon('scan') + ' Scan</button></div><div id="picker-results" class="picker-results"></div>';
+  if (kind === 'sale' || kind === 'practice') fields = saleForm(product || sample,kind === 'practice');
+  if (kind === 'stock') {
     fields = '<p class="help">' + esc(product.name) + ' · ' + product.qty + ' pcs on hand</p>' +
-      field('Quantity','qty',qtyAttrs.replace('min="0"','min="1"').replace('max="1000000"',kind === 'sale' ? 'max="' + product.qty + '"' : 'max="1000000"'),1) +
-      field(kind === 'stock' ? 'Purchase cost per piece (₱)' : 'Selling price per piece (₱)','amount',amountAttrs + ' required',decimal(kind === 'stock' ? product.priceCost : product.price)) +
+      '<div class="field-grid">' +
+      field('Number of packs or pieces','packs',qtyAttrs.replace('min="0"','min="1"'),1) +
+      field('Pieces per pack','pieces',qtyAttrs.replace('min="0"','min="1"'),1) + '</div>' +
+      field('Cost per pack or piece (₱)','amount',amountAttrs + ' required',product.costKnown === false ? '' : decimal(product.priceCost)) +
       '<div id="quote" class="quote"></div>';
+  }
+  if (kind === 'adjust') fields = '<p class="help">' + esc(product.name) + ' · ' + product.qty + ' pcs on hand</p>' +
+    field('Actual pieces on hand','qty',qtyAttrs,product.qty) +
+    '<label class="field">Reason<select name="reason"><option>Stock count correction</option><option>Damaged or expired</option><option>Household use</option><option>Other</option></select></label>';
+  if (kind === 'payment') {
+    const account = balances(state.moves).find(a=>a.name === customer);
+    fields = '<p class="help">' + esc(customer) + ' · ' + peso(account?.balance || 0) + ' still owed</p>' +
+      field('Payment received (₱)','amount',amountAttrs + ' required');
   }
   if (kind === 'expense') fields = field('Expense description','name','maxlength="100" required') + field('Amount (₱)','amount',amountAttrs + ' required');
   if (kind === 'restore') fields = '<p class="help">Restoring will replace this browser’s current products and transactions. Download a backup first if you want to keep them.</p>';
   $('#fields').innerHTML = fields;
   updateQuote();
+  renderPicker();
   if (!dialog.open) dialog.showModal();
   $('#fields input:not([type=file])')?.focus();
 }
@@ -191,8 +278,21 @@ function quote() {
 function updateQuote() {
   const box = $('#quote');
   if (!box) return;
-  if (editor.kind === 'stock' || editor.kind === 'sale') {
-    box.textContent = 'Total ' + peso(Number(form.elements.qty.value) * toCents(form.elements.amount.value));
+  if (editor.kind === 'stock') {
+    const packs = Number(form.elements.packs.value);
+    const pieces = Number(form.elements.pieces.value);
+    box.textContent = packs * pieces + ' pieces · Total ' + peso(packs * toCents(form.elements.amount.value));
+    return;
+  }
+  if (editor.kind === 'sale' || editor.kind === 'practice') {
+    const credit = form.elements.payment?.value === 'credit';
+    $('#cash-field').hidden = credit;
+    $('#customer-field').hidden = !credit;
+    form.elements.customer.required = credit;
+    const price = form.elements.salePrice?.value ? toCents(form.elements.salePrice.value) : editor.price ?? sample.price;
+    const cost = price * Number(form.elements.qty.value);
+    const paid = form.elements.cash.value ? toCents(form.elements.cash.value) : null;
+    box.textContent = 'Total ' + peso(cost) + (!credit && paid !== null ? ' · ' + (paid >= cost ? 'Sukli ' + peso(paid-cost) : 'Short by ' + peso(cost-paid)) : '');
     return;
   }
   const offer = quote();
@@ -202,7 +302,7 @@ function updateQuote() {
   }
   const {cost,market,suggested} = offer;
   const price = form.elements.price.value === '' ? null : toCents(form.elements.price.value);
-  const margin = price === null ? '' : '<p>Markup at selling price ' + (cost ? (((price-cost)/cost)*100).toFixed(1) + '%' : '—') + ' · ' + peso(price-cost) + ' above unit cost</p>';
+  const margin = price === null ? '' : '<p>Markup at selling price ' + (cost ? (((price-cost)/cost)*100).toFixed(1) + '%' : '—') + ' · ' + peso(price-cost) + ' difference from unit cost</p>';
   const basis = market == null ? 'Uses your target markup. Enter a nearby shelf price to compare.' : market <= cost ? 'The nearby price is at or below your cost. This suggestion uses your target markup.' : 'Uses your target markup, capped at the nearby price you entered.';
   box.innerHTML = '<p><strong>Suggested price ' + peso(suggested) + '</strong></p><p>' + basis + '</p>' + margin + ' <button class="text-button" type="button" data-use-price="' + suggested + '">Use suggested price</button>';
 }
@@ -219,15 +319,21 @@ function validBackup(data) {
   const ids = new Set(), codes = new Set();
   for (const p of data.products) {
     if (!p || !idValid(p.id) || ids.has(p.id) || !nameValid(p.name) || !categories.includes(p.category) || !barcodeValid(p.barcode) || (p.barcode && codes.has(barcodeKey(p.barcode)))) return false;
-    if (!numeric(p.qty,limits.qty) || !numeric(p.low,limits.qty) || !numeric(p.value,limits.qty*limits.cents) || (!p.qty && p.value) || !numeric(p.price,limits.cents) || !numeric(p.priceCost,limits.cents) || (p.market !== null && !numeric(p.market,limits.cents)) || !Number.isFinite(p.markup) || p.markup < 0 || p.markup > 1000) return false;
+    if (!numeric(p.qty,limits.qty) || !numeric(p.low,limits.qty) || !numeric(p.value,limits.qty*limits.cents) || (!p.qty && p.value) || !numeric(p.price,limits.cents) || !numeric(p.priceCost,limits.cents) || (p.market !== null && !numeric(p.market,limits.cents)) || (p.costKnown !== undefined && typeof p.costKnown !== 'boolean') || !Number.isFinite(p.markup) || p.markup < 0 || p.markup > 1000) return false;
     ids.add(p.id);
     if (p.barcode) codes.add(barcodeKey(p.barcode));
   }
-  return data.moves.every(m => m && ['opening','stock','sale','expense'].includes(m.kind) && nameValid(m.name) && typeof m.at === 'string' && Number.isFinite(Date.parse(m.at)) && numeric(m.qty,limits.qty) && numeric(m.amount,limits.qty*limits.cents) && numeric(m.cost,limits.qty*limits.cents));
+  return data.moves.every(m => m && ['opening','stock','sale','expense','adjust','payment'].includes(m.kind) && nameValid(m.name) && typeof m.at === 'string' && Number.isFinite(Date.parse(m.at)) && numeric(m.qty,limits.qty) && numeric(m.amount,limits.qty*limits.cents) && numeric(m.cost,limits.qty*limits.cents) &&
+    (m.customer === undefined || m.customer === null || nameValid(m.customer)) &&
+    (m.productId === undefined || idValid(m.productId)) &&
+    (m.id === undefined || idValid(m.id)) &&
+    (m.costPending === undefined || typeof m.costPending === 'boolean'));
 }
 
-function move(next,kind,name,qty,amount,cost=0) {
-  next.moves.push({kind,name,qty,amount,cost,at:new Date().toISOString()});
+function move(next,kind,name,qty,amount,cost=0,details={}) {
+  const id = crypto.randomUUID();
+  next.moves.push({id,kind,name,qty,amount,cost,at:new Date().toISOString(),...details});
+  return id;
 }
 
 function applyEntry(next, info, data) {
@@ -241,28 +347,67 @@ function applyEntry(next, info, data) {
     if (!barcodeValid(barcode)) throw new Error('Use letters, numbers, dots, or dashes in the barcode.');
     if (barcode && next.products.some(p => barcodeKey(p.barcode) === barcodeKey(barcode) && p.id !== info.id)) throw new Error('This barcode already belongs to a product. Find it using Scan barcode.');
     const fields = {name,barcode,category:val('category'),low:Number(val('low')),price:toCents(val('price')),markup:Number(val('markup')),market:val('market') ? toCents(val('market')) : null};
-    if (product) Object.assign(product,fields);
-    else {
-      const qty = Number(val('qty')), priceCost = toCents(val('cost'));
-      next.products.push({id:crypto.randomUUID(),qty,value:qty*priceCost,priceCost,...fields});
-      if (qty) move(next,'opening',name,qty,qty*priceCost);
-    }
-  } else if (info.kind === 'stock' || info.kind === 'sale') {
-    const qty = Number(val('qty'));
-    const amount = toCents(val('amount'));
-    if (!Number.isInteger(qty) || qty < 1) throw new Error('Enter a positive whole number of pieces.');
-    if (info.kind === 'sale') {
-      if (qty > product.qty) throw new Error('Only ' + product.qty + ' pieces are available.');
-      const cost = Math.round(product.value / product.qty * qty);
-      product.value -= cost;
-      product.qty -= qty;
-      move(next,'sale',product.name,qty,qty*amount,cost);
+    if (product) {
+      Object.assign(product,fields);
+      if (product.costKnown === false && val('cost') !== '') {
+        const cost = toCents(val('cost'));
+        product.costKnown = true;
+        product.priceCost = cost;
+        product.value = cost * product.qty;
+        for (const entry of next.moves) {
+          if (entry.productId !== product.id || !entry.costPending) continue;
+          entry.cost = cost * entry.qty;
+          if (entry.kind === 'opening') entry.amount = entry.cost;
+          entry.costPending = false;
+        }
+      }
     } else {
-      product.qty += qty;
-      product.value += qty*amount;
-      product.priceCost = amount;
-      move(next,'stock',product.name,qty,qty*amount);
+      const qty = Number(val('qty')), priceCost = toCents(val('cost'));
+      const id = crypto.randomUUID(), costKnown = val('cost') !== '';
+      next.products.push({id,qty,value:qty*priceCost,priceCost,costKnown,...fields});
+      if (qty) move(next,'opening',name,qty,qty*priceCost,qty*priceCost,{productId:id,costPending:!costKnown});
     }
+  } else if (info.kind === 'sale') {
+    const qty = Number(val('qty'));
+    if (!Number.isInteger(qty) || qty < 1) throw new Error('Enter a positive whole number of pieces.');
+    if (qty > product.qty) throw new Error('Only ' + product.qty + ' pieces are available.');
+    if (product.price !== info.price) throw new Error('The price changed. Close this sale and reopen it to see the new price.');
+    const price = val('salePrice') ? toCents(val('salePrice')) : product.price;
+    const amount = price * qty;
+    const customer = val('payment') === 'credit' ? val('customer') : null;
+    if (customer !== null && !nameValid(customer)) throw new Error('Enter the customer’s name for utang.');
+    const paid = val('cash') ? toCents(val('cash')) : amount;
+    if (!customer && paid < amount) throw new Error('Cash received is less than the sale total.');
+    const cost = Math.round(product.value / product.qty * qty);
+    product.value -= cost;
+    product.qty -= qty;
+    const id = move(next,'sale',product.name,qty,amount,cost,{productId:product.id,customer,costPending:product.costKnown === false});
+    return {id,change:customer ? 0 : paid-amount,credit:Boolean(customer)};
+  } else if (info.kind === 'stock') {
+    const packs = Number(val('packs')), pieces = Number(val('pieces'));
+    const qty = packs * pieces, cost = packs * toCents(val('amount'));
+    if (!Number.isInteger(packs) || !Number.isInteger(pieces) || packs < 1 || pieces < 1) throw new Error('Enter whole numbers above zero for packs and pieces.');
+    if (product.costKnown === false && (product.qty || next.moves.some(m=>m.productId === product.id && m.kind === 'sale' && m.costPending))) throw new Error('Enter the previous unit cost in Edit product before adding this purchase.');
+    product.qty += qty;
+    product.value += cost;
+    product.priceCost = Math.round(cost / qty);
+    product.costKnown = true;
+    move(next,'stock',product.name,qty,cost);
+  } else if (info.kind === 'adjust') {
+    const qty = Number(val('qty'));
+    if (!numeric(qty,limits.qty) || qty === product.qty) throw new Error('Enter a different whole number of pieces.');
+    const amount = Math.abs(qty-product.qty);
+    const direction = qty < product.qty ? 'removed' : 'added';
+    const unitCost = product.qty ? product.value / product.qty : product.priceCost;
+    const value = Math.round(unitCost * amount);
+    product.value += qty < product.qty ? -value : value;
+    product.qty = qty;
+    move(next,'adjust',(direction === 'removed' ? 'Removed · ' : 'Added · ') + (product.name + ' · ' + val('reason')).slice(0,90),amount,0);
+  } else if (info.kind === 'payment') {
+    const balance = balances(next.moves).find(a=>a.name === info.customer)?.balance || 0;
+    const amount = toCents(val('amount'));
+    if (amount <= 0 || amount > balance) throw new Error('Enter a positive amount up to ' + peso(balance) + '.');
+    move(next,'payment',info.customer,0,amount,0,{customer:info.customer});
   } else if (info.kind === 'expense') {
     const amount = toCents(val('amount'));
     if (!nameValid(val('name')) || amount <= 0) throw new Error('Enter an expense description and an amount above zero.');
@@ -341,14 +486,21 @@ async function readLabel(file) {
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = icon(node.dataset.icon);
 $('#add').addEventListener('click',() => openEditor('add'));
 $('#scan').addEventListener('click',() => openEditor('scan'));
+$('#practice').addEventListener('click',() => openEditor('practice'));
 $('#close').addEventListener('click',() => dialog.close());
 
 document.body.addEventListener('click',event => {
   const button = event.target.closest('button');
   if (!button) return;
-  const {action,id,barcode,photo,usePrice} = button.dataset;
-  if (action) {
-    openEditor(action,id,barcode);
+  const {action,id,barcode,photo,usePrice,step,customer} = button.dataset;
+  if (action === 'shopping') {
+    location.hash = '#shopping';
+  } else if (action) {
+    openEditor(action,id,barcode,customer);
+  } else if (step) {
+    const qty = form.elements.qty;
+    qty.value = Math.max(1,Math.min(Number(qty.max),Number(qty.value)+Number(step)));
+    updateQuote();
   } else if (photo) {
     form.querySelector('[data-file="' + photo + '"]').click();
   } else if (usePrice != null) {
@@ -359,6 +511,10 @@ document.body.addEventListener('click',event => {
 });
 
 form.addEventListener('input',event => {
+  if (event.target.id === 'picker-search') {
+    pickerSearch = event.target.value;
+    renderPicker();
+  }
   if (event.target.name === 'barcode' && $('#scan-result')) $('#scan-result').replaceChildren();
   $('#error').textContent = '';
   updateQuote();
@@ -400,12 +556,26 @@ form.addEventListener('submit',async event => {
     try { barcodeResult(); } catch (error) { $('#error').textContent = error.message; }
     return;
   }
+  if (info.kind === 'practice') {
+    const total = sample.price * Number(form.elements.qty.value);
+    const cash = form.elements.cash.value ? toCents(form.elements.cash.value) : total;
+    if (cash < total) { $('#error').textContent = 'Cash received is less than the sale total.'; return; }
+    dialog.close();
+    notify('Practice complete · Sukli ' + peso(cash-total));
+    return;
+  }
   const data = new FormData(form);
   $('#submit').disabled = true;
   try {
-    await change(next => applyEntry(next,info,data));
+    let receipt;
+    await change(next => { receipt = applyEntry(next,info,data); });
     if (editor === info) dialog.close();
-    notify({add:'Product added.',edit:'Product updated.',sale:'Sale recorded.',stock:'Stock added.',expense:'Expense recorded.',restore:'Store records restored.'}[info.kind]);
+    if (receipt) {
+      const message = receipt.credit ? 'Utang recorded.' : 'Sale saved · Sukli ' + peso(receipt.change);
+      notify(message,receipt.id);
+    } else {
+      notify({add:'Product added.',edit:'Product updated.',stock:'Stock added.',expense:'Expense recorded.',restore:'Store records restored.',adjust:'Stock count corrected.',payment:'Payment recorded.'}[info.kind]);
+    }
   } catch (error) {
     const message = error.name === 'QuotaExceededError' ? 'Browser storage is full. Download a backup before making changes.' : error.message;
     if (editor === info) $('#error').textContent = message;
@@ -448,6 +618,25 @@ $('#backup-file').addEventListener('change',async event => {
     editor.backup = backup;
   } catch { notify('This file isn’t a valid TindaHand backup.'); }
 });
+$('#undo').addEventListener('click',async () => {
+  const id = undoSaleId;
+  if (!id) return;
+  $('#undo').disabled = true;
+  try {
+    await change(next => {
+      const sale = next.moves.at(-1);
+      if (sale?.kind !== 'sale' || sale.id !== id) throw new Error('A newer transaction was saved. This sale can no longer be undone here.');
+      const product = next.products.find(p=>p.id === sale.productId);
+      if (!product) throw new Error('This product no longer exists.');
+      product.qty += sale.qty;
+      product.value += sale.cost;
+      next.moves.pop();
+    });
+    notify('Sale undone. Stock restored.');
+  } catch (error) { notify(error.message); }
+  finally { $('#undo').disabled = false; }
+});
+
 window.addEventListener('hashchange',render);
 window.addEventListener('storage',event => {
   if (event.key === storage || event.key === null) {
@@ -457,3 +646,7 @@ window.addEventListener('storage',event => {
 });
 document.addEventListener('visibilitychange',() => { if (!document.hidden && !dialog.open) render(); });
 render();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
