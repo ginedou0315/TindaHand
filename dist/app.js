@@ -430,7 +430,7 @@ $('#backup').addEventListener('click',() => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(read(),null,2)],{type:'application/json'}));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'tinda-backup.json';
+  link.download = 'tindahand-backup.json';
   document.body.append(link);
   link.click();
   link.remove();
@@ -446,7 +446,7 @@ $('#backup-file').addEventListener('change',async event => {
     if (!validBackup(backup)) throw new Error();
     openEditor('restore');
     editor.backup = backup;
-  } catch { notify('This file isn’t a valid Tinda backup.'); }
+  } catch { notify('This file isn’t a valid TindaHand backup.'); }
 });
 window.addEventListener('hashchange',render);
 window.addEventListener('storage',event => {
