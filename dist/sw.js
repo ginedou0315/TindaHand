@@ -1,6 +1,6 @@
 'use strict';
 
-const cacheName = 'tindahand-shell-v1';
+const cacheName = 'tindahand-shell-v2';
 const shell = ['./','./index.html','./style.css','./app.js','./shop.webp','./vendor/zxing.min.js'];
 
 self.addEventListener('install', event => {

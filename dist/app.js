@@ -23,6 +23,9 @@ const toCents = value => Math.round(Number(value) * 100);
 const form = $('#form');
 const dialog = $('#dialog');
 const storage = 'tinda:store:v1';
+const native = window.Capacitor?.isNativePlatform?.() ? window.Capacitor : null;
+const preferences = native?.Plugins.Preferences;
+let writeQueue = Promise.resolve();
 const categories = ['Beverages','Snacks','Pantry','Personal care','Household','Other'];
 let state = read();
 let editor = null;
@@ -38,17 +41,34 @@ function read() {
   catch { return {products:[],moves:[]}; }
 }
 
+async function loadNativeStore() {
+  if (!preferences) return;
+  const {value} = await preferences.get({key:storage});
+  if (value !== null) {
+    const saved = JSON.parse(value);
+    if (!validBackup(saved)) throw new Error('Saved store records could not be read.');
+    state = saved;
+  } else if (state.products.length || state.moves.length || state.profile) {
+    await preferences.set({key:storage,value:JSON.stringify(state)});
+  }
+}
+
 async function change(apply) {
-  const commit = () => {
-    const next = read();
+  const commit = async () => {
+    await ready;
+    const next = preferences ? structuredClone(state) : read();
     apply(next);
     if (!validBackup(next)) throw new Error('Check the quantities and amounts before saving.');
-    localStorage.setItem(storage,JSON.stringify(next));
+    const value = JSON.stringify(next);
+    if (preferences) await preferences.set({key:storage,value});
+    else localStorage.setItem(storage,value);
     state = next;
     render();
   };
-  if (navigator.locks) await navigator.locks.request(storage,commit);
-  else commit();
+  if (!preferences && navigator.locks) return navigator.locks.request(storage,commit);
+  const pending = writeQueue.then(commit);
+  writeQueue = pending.catch(() => {});
+  return pending;
 }
 
 function notify(message, saleId=null) {
@@ -168,6 +188,9 @@ function earnings() {
 }
 
 function render() {
+  $('#store-name').textContent = state.profile?.storeName || 'My tindahan.';
+  $('#store-owner').textContent = state.profile?.ownerName ? 'Owner: ' + state.profile.ownerName : '';
+  $('#store-owner').hidden = !state.profile?.ownerName;
   const tab = ['inventory','activity','earnings','shopping','utang'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
   for (const link of document.querySelectorAll('[data-tab]')) {
     if (link.dataset.tab === tab) link.setAttribute('aria-current','page');
@@ -233,7 +256,7 @@ function openEditor(kind, id=null, barcode='', customer='') {
   pickerSearch = '';
   $('#error').textContent = '';
   $('#submit').disabled = false;
-  const titles = {add:'Add product',edit:'Edit product',stock:'Stock in',sale:'Record sale',scan:'Find by barcode',expense:'Record expense',restore:'Restore backup',pickSale:'Benta',pickStock:'Dagdag paninda',practice:'Practice sale',adjust:'Ayusin ang bilang',payment:'Record utang payment'};
+  const titles = {add:'Add product',edit:'Edit product',stock:'Stock in',sale:'Record sale',scan:'Find by barcode',expense:'Record expense',restore:'Restore backup',pickSale:'Benta',pickStock:'Dagdag paninda',practice:'Practice sale',adjust:'Ayusin ang bilang',payment:'Record utang payment',profile:'Store details'};
   $('#dialog-title').textContent = titles[kind];
   $('#submit').textContent = {scan:'Find product',restore:'Replace records',sale:'Save sale',practice:'Finish practice'}[kind] || 'Save';
   $('#submit').hidden = ['pickSale','pickStock'].includes(kind);
@@ -259,7 +282,12 @@ function openEditor(kind, id=null, barcode='', customer='') {
       field('Payment received (₱)','amount',amountAttrs + ' required');
   }
   if (kind === 'expense') fields = field('Expense description','name','maxlength="100" required') + field('Amount (₱)','amount',amountAttrs + ' required');
-  if (kind === 'restore') fields = '<p class="help">Restoring will replace this browser’s current products and transactions. Download a backup first if you want to keep them.</p>';
+  if (kind === 'profile') {
+    fields = field('Sari-sari store name','storeName','maxlength="60"',state.profile?.storeName) +
+      field('Owner’s name (optional)','ownerName','maxlength="60"',state.profile?.ownerName) +
+      '<p class="help">These names appear on your dashboard and are saved on this device.</p>';
+  }
+  if (kind === 'restore') fields = '<p class="help">Restoring will replace this device’s current products, transactions, and store details. Download a backup first if you want to keep them.</p>';
   $('#fields').innerHTML = fields;
   updateQuote();
   renderPicker();
@@ -316,6 +344,9 @@ const nameValid = value => typeof value === 'string' && value.trim().length > 0 
 
 function validBackup(data) {
   if (!data || !Array.isArray(data.products) || !Array.isArray(data.moves)) return false;
+  if (data.profile !== undefined && (!data.profile ||
+      typeof data.profile.storeName !== 'string' || data.profile.storeName.length > 60 ||
+      typeof data.profile.ownerName !== 'string' || data.profile.ownerName.length > 60)) return false;
   const ids = new Set(), codes = new Set();
   for (const p of data.products) {
     if (!p || !idValid(p.id) || ids.has(p.id) || !nameValid(p.name) || !categories.includes(p.category) || !barcodeValid(p.barcode) || (p.barcode && codes.has(barcodeKey(p.barcode)))) return false;
@@ -412,7 +443,10 @@ function applyEntry(next, info, data) {
     const amount = toCents(val('amount'));
     if (!nameValid(val('name')) || amount <= 0) throw new Error('Enter an expense description and an amount above zero.');
     move(next,'expense',val('name'),0,amount);
+  } else if (info.kind === 'profile') {
+    next.profile = {storeName:val('storeName'),ownerName:val('ownerName')};
   } else if (info.kind === 'restore') {
+    if (info.backup.profile) next.profile = info.backup.profile;
     next.products = info.backup.products;
     next.moves = info.backup.moves;
   }
@@ -487,6 +521,7 @@ for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = ic
 $('#add').addEventListener('click',() => openEditor('add'));
 $('#scan').addEventListener('click',() => openEditor('scan'));
 $('#practice').addEventListener('click',() => openEditor('practice'));
+$('#profile').addEventListener('click',() => openEditor('profile'));
 $('#close').addEventListener('click',() => dialog.close());
 
 document.body.addEventListener('click',event => {
@@ -574,7 +609,7 @@ form.addEventListener('submit',async event => {
       const message = receipt.credit ? 'Utang recorded.' : 'Sale saved · Sukli ' + peso(receipt.change);
       notify(message,receipt.id);
     } else {
-      notify({add:'Product added.',edit:'Product updated.',stock:'Stock added.',expense:'Expense recorded.',restore:'Store records restored.',adjust:'Stock count corrected.',payment:'Payment recorded.'}[info.kind]);
+      notify({add:'Product added.',edit:'Product updated.',stock:'Stock added.',expense:'Expense recorded.',restore:'Store records restored.',adjust:'Stock count corrected.',payment:'Payment recorded.',profile:'Store details saved.'}[info.kind]);
     }
   } catch (error) {
     const message = error.name === 'QuotaExceededError' ? 'Browser storage is full. Download a backup before making changes.' : error.message;
@@ -596,15 +631,29 @@ $('#dashboard').addEventListener('change',event => {
     $('#period').focus();
   }
 });
-$('#backup').addEventListener('click',() => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(read(),null,2)],{type:'application/json'}));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'tindahand-backup.json';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url),1000);
+$('#backup').addEventListener('click',async () => {
+  try {
+    await ready;
+    const data = JSON.stringify(preferences ? state : read(),null,2);
+    const filename = 'tindahand-backup.json';
+    if (native) {
+      const filesystem = native.Plugins.Filesystem;
+      const share = native.Plugins.Share;
+      const {uri} = await filesystem.writeFile({path:filename,data,directory:'CACHE',encoding:'utf8'});
+      await share.share({title:'TindaHand backup',files:[uri],dialogTitle:'Save TindaHand backup'});
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([data],{type:'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  } catch (error) {
+    if (!/cancel/i.test(error.message)) notify('Could not export the backup. Please try again.');
+  }
 });
 $('#restore').addEventListener('click',() => $('#backup-file').click());
 $('#backup-file').addEventListener('change',async event => {
@@ -639,14 +688,20 @@ $('#undo').addEventListener('click',async () => {
 
 window.addEventListener('hashchange',render);
 window.addEventListener('storage',event => {
-  if (event.key === storage || event.key === null) {
+  if (!preferences && (event.key === storage || event.key === null)) {
     state = read();
     render();
   }
 });
 document.addEventListener('visibilitychange',() => { if (!document.hidden && !dialog.open) render(); });
-render();
+const ready = loadNativeStore();
+if (native) {
+  $('#backup').textContent = 'Share backup';
+  ready.then(render).catch(() => notify('Saved store records could not be loaded. Restart TindaHand to retry.'));
+} else {
+  render();
+}
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if (!native && 'serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }

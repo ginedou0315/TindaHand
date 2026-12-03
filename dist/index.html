@@ -25,14 +25,16 @@
 <main class="frame">
 <section class="hero"><div>
 <p class="eyebrow"><span data-icon="store"></span> SARI-SARI STORE</p>
-<h1>My tindahan.</h1>
+<h1 id="store-name">My tindahan.</h1>
+<p id="store-owner" class="store-owner" hidden></p>
 <p><span lang="fil">Alalay sa stock, benta, at kita.</span></p>
 <button id="add" class="button lime"><span data-icon="plus"></span> Add product</button>
 <button id="practice" class="button practice-button">Practice a sale</button>
+<button id="profile" class="button practice-button">Store details</button>
 </div></section>
 <div id="dashboard"></div>
 </main>
-<footer class="frame">TindaHand <span>·</span> Store records are saved in this browser. <button id="backup" class="text-button">Download backup</button> <button id="restore" class="text-button">Restore backup</button><input id="backup-file" type="file" accept="application/json,.json" hidden></footer>
+<footer class="frame">TindaHand <span>·</span> <span id="storage-note">Store records are saved on this device.</span> <button id="backup" class="text-button">Download backup</button> <button id="restore" class="text-button">Restore backup</button><input id="backup-file" type="file" accept="application/json,.json" hidden></footer>
 <dialog id="dialog" aria-labelledby="dialog-title"><form id="form"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" class="icon-button" type="button" aria-label="Close"><span data-icon="close"></span></button></div><div id="fields"></div><p id="error" role="alert"></p><div class="form-actions"><button class="button green" id="submit" type="submit">Save</button></div></form></dialog>
 <div id="toast"><span id="toast-message" role="status"></span><button id="undo" type="button" hidden>Undo</button></div>
 </body></html>

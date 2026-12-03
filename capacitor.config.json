@@ -1,0 +1,8 @@
+{
+  "appId": "com.tindahand.app",
+  "appName": "TindaHand",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "always"
+  }
+}

@@ -75,3 +75,10 @@
   .top nav a { padding-inline: 7px; gap: 3px; }
   .top nav .icon { width: 15px; height: 15px; }
 }
+
+.hero div { min-width: 0; }
+#store-name { overflow-wrap: anywhere; }
+.hero .store-owner { margin: 8px 0 0; color: #e6f69e; font-weight: 700; overflow-wrap: anywhere; }
+.hero div>p:has([lang="fil"]) { margin: 9px 0 19px; color: #f0f5ec; }
+.hero .button { margin-bottom: 5px; }
+#profile { margin-left: 5px; }
